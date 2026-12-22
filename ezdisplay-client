@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Short launcher for the ezdisplay desktop client (Windows and Linux).
+#
+#   ezdisplay-client <host-ip>                    # plain TCP on port 27183
+#   ezdisplay-client <host-ip>:<port>             # plain TCP, custom port
+#   ezdisplay-client --wifi <host-ip>:27183 --pin 123456
+#   ezdisplay-client --help                       # all options
+
+set -euo pipefail
+
+ROOT="/home/peanut/Desktop/opencode/ezdisplay"
+BIN="$ROOT/target/release/ezd-desktop-client"
+
+if [[ ! -x "$BIN" ]]; then
+    echo "Client binary not found: $BIN" >&2
+    echo "Build it with: cargo build --release -p ezd-desktop-client (in $ROOT)" >&2
+    exit 1
+fi
+
+# A bare first argument is treated as the host address.
+if [[ $# -gt 0 && "${1:-}" != -* ]]; then
+    set -- --connect "$1" "${@:2}"
+fi
+
+exec "$BIN" "$@"

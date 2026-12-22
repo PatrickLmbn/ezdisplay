@@ -4,7 +4,7 @@
 //!
 //! `win::input` converts these descriptions into Win32 structs and injects them.
 
-use ezd_proto::{Key, PenSample, PointerButton, Scroll, TouchContact, TouchFrame};
+use ezd_proto::{Key, PenSample, PointerButton, PointerMove, Scroll, TouchContact, TouchFrame};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -611,6 +611,12 @@ impl KeyTracker {
     }
 }
 
+/// Entries for a mouse pointer move to `(x, y)`.
+pub fn move_inputs(screen: Rect, p: &PointerMove) -> Vec<MouseOrKey> {
+    let (x, y) = to_screen(screen, p.x, p.y);
+    vec![MouseOrKey::Move { x, y }]
+}
+
 /// Entries for a protocol button event: move to the point, then press or release. Unknown
 /// buttons give nothing.
 pub fn button_inputs(screen: Rect, b: &PointerButton) -> Vec<MouseOrKey> {
@@ -1203,6 +1209,17 @@ mod tests {
                 button: MouseButton::Middle,
                 down: false
             }
+        );
+        assert_eq!(
+            move_inputs(
+                MON,
+                &PointerMove {
+                    t_us: 0,
+                    x: 65535,
+                    y: 0
+                }
+            ),
+            vec![want_pt]
         );
         assert_eq!(
             button_inputs(MON, &click(PointerButton::LEFT, true))[1],

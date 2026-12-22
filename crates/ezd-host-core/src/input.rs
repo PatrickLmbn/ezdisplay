@@ -8,8 +8,8 @@
 use crate::source::OutputInfo;
 use crate::time::now_us;
 use ezd_proto::{
-    ClientCaps, InputStatus, Key, Message, PenSample, PointerButton, Scroll, StreamConfig,
-    TouchContact, TouchFrame,
+    ClientCaps, InputStatus, Key, Message, PenSample, PointerButton, PointerMove, Scroll,
+    StreamConfig, TouchContact, TouchFrame,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -25,6 +25,8 @@ pub trait InputSink: Send {
     fn touch(&mut self, f: &TouchFrame);
     /// A pointer button press or release.
     fn button(&mut self, b: &PointerButton);
+    /// A mouse-style pointer move (protocol 0.9).
+    fn pointer_move(&mut self, _p: &PointerMove) {}
     /// A scroll / zoom event.
     fn scroll(&mut self, s: &Scroll);
     /// A key press or release (HID usage). Sinks without key support ignore it (they do not
@@ -204,6 +206,7 @@ fn msg_time(m: &Message) -> Option<u64> {
         Message::Pen(s) => Some(s.t_us),
         Message::Touch(f) => Some(f.t_us),
         Message::PointerButton(b) => Some(b.t_us),
+        Message::PointerMove(p) => Some(p.t_us),
         Message::Scroll(s) => Some(s.t_us),
         Message::Key(k) => Some(k.t_us),
         _ => None,
@@ -271,6 +274,9 @@ fn touch_ids(f: &TouchFrame) -> Vec<u8> {
 /// and touch frame, and every key press / release; drops the other pure moves.
 pub(crate) fn compact_backlog(msgs: Vec<Message>) -> Vec<Message> {
     let last_pen = msgs.iter().rposition(|m| matches!(m, Message::Pen(_)));
+    let last_move = msgs
+        .iter()
+        .rposition(|m| matches!(m, Message::PointerMove(_)));
     let last_touch = msgs.iter().rposition(|m| matches!(m, Message::Touch(_)));
     let mut prev_flags: Option<u8> = None;
     let mut prev_ids: Option<Vec<u8>> = None;
@@ -282,6 +288,7 @@ pub(crate) fn compact_backlog(msgs: Vec<Message>) -> Vec<Message> {
                 prev_flags = Some(s.flags);
                 transition || last_pen == Some(i)
             }
+            Message::PointerMove(_) => last_move == Some(i),
             Message::Touch(f) => {
                 let ids = touch_ids(f);
                 let transition = f.contacts.iter().any(|c| c.phase != TouchContact::MOVE)
@@ -304,6 +311,7 @@ fn inject(sink: &mut dyn InputSink, m: &Message) {
         Message::Pen(s) => sink.pen(s),
         Message::Touch(f) => sink.touch(f),
         Message::PointerButton(b) => sink.button(b),
+        Message::PointerMove(p) => sink.pointer_move(p),
         Message::Scroll(s) => sink.scroll(s),
         Message::Key(k) => sink.key(k),
         _ => {}

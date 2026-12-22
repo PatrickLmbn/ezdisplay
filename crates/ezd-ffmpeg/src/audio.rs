@@ -1,6 +1,6 @@
 //! Opus audio encoder on top of libavcodec's `libopus` wrapper (48 kHz, 10 ms frames).
 
-use crate::error::{EAGAIN, FfmpegError, init_logging};
+use crate::error::{EAGAIN, FfmpegError, averror_eof, init_logging};
 use ezd_host_core::{AudioEncoder, SourceError};
 use ffmpeg_sys_next as ffi;
 use std::ffi::CStr;
@@ -19,6 +19,15 @@ pub fn opus_available() -> bool {
     *AVAILABLE.get_or_init(|| {
         // SAFETY: plain lookup with a valid NUL-terminated name.
         unsafe { !ffi::avcodec_find_encoder_by_name(c"libopus".as_ptr()).is_null() }
+    })
+}
+
+/// Whether this FFmpeg build can decode Opus packets.
+pub fn opus_decoder_available() -> bool {
+    static AVAILABLE: OnceLock<bool> = OnceLock::new();
+    *AVAILABLE.get_or_init(|| {
+        // SAFETY: plain lookup.
+        unsafe { !ffi::avcodec_find_decoder(ffi::AVCodecID::AV_CODEC_ID_OPUS).is_null() }
     })
 }
 
@@ -240,6 +249,153 @@ impl Drop for OpusEncoder {
     }
 }
 
+/// Opus decoder producing interleaved 48 kHz `f32` PCM samples.
+pub struct OpusDecoder {
+    ctx: *mut ffi::AVCodecContext,
+    pkt: *mut ffi::AVPacket,
+    frame: *mut ffi::AVFrame,
+    channels: usize,
+}
+
+// SAFETY: owned exclusively and only used through `&mut self`.
+unsafe impl Send for OpusDecoder {}
+
+impl std::fmt::Debug for OpusDecoder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpusDecoder")
+            .field("channels", &self.channels)
+            .finish_non_exhaustive()
+    }
+}
+
+impl OpusDecoder {
+    /// Opens an Opus decoder for `channels` (1 or 2) with the `OpusHead` `codec_config`.
+    pub fn open(channels: u8, codec_config: &[u8]) -> Result<OpusDecoder, FfmpegError> {
+        init_logging();
+        if !(1..=2).contains(&channels) {
+            return Err(FfmpegError::msg(format!(
+                "Opus decoder supports 1 or 2 channels, not {channels}"
+            )));
+        }
+        // SAFETY: plain lookup.
+        let codec = unsafe { ffi::avcodec_find_decoder(ffi::AVCodecID::AV_CODEC_ID_OPUS) };
+        if codec.is_null() {
+            return Err(FfmpegError::msg("Opus decoder not available in FFmpeg"));
+        }
+        // SAFETY: `codec` is valid.
+        let ctx = unsafe { ffi::avcodec_alloc_context3(codec) };
+        if ctx.is_null() {
+            return Err(FfmpegError::msg("avcodec_alloc_context3 failed"));
+        }
+        let mut dec = OpusDecoder {
+            ctx,
+            pkt: ptr::null_mut(),
+            frame: ptr::null_mut(),
+            channels: channels as usize,
+        };
+        // SAFETY: `ctx` is exclusively owned and not yet opened; extradata uses FFmpeg's padded
+        // allocator (`av_mallocz`) so `avcodec_free_context` frees it.
+        unsafe {
+            (*ctx).sample_rate = SAMPLE_RATE;
+            ffi::av_channel_layout_default(&mut (*ctx).ch_layout, i32::from(channels));
+            if (*ctx).ch_layout.nb_channels != i32::from(channels) {
+                return Err(FfmpegError::msg("could not set the channel layout"));
+            }
+            if !codec_config.is_empty() {
+                let extra = ffi::av_mallocz(
+                    codec_config.len() + ffi::AV_INPUT_BUFFER_PADDING_SIZE as usize,
+                )
+                .cast::<u8>();
+                if extra.is_null() {
+                    return Err(FfmpegError::msg("extradata allocation failed"));
+                }
+                ptr::copy_nonoverlapping(codec_config.as_ptr(), extra, codec_config.len());
+                (*ctx).extradata = extra;
+                (*ctx).extradata_size = codec_config.len() as i32;
+            }
+            let r = ffi::avcodec_open2(ctx, codec, ptr::null_mut());
+            if r < 0 {
+                return Err(FfmpegError::av("avcodec_open2 (opus decoder)", r));
+            }
+            dec.pkt = ffi::av_packet_alloc();
+            dec.frame = ffi::av_frame_alloc();
+            if dec.pkt.is_null() || dec.frame.is_null() {
+                return Err(FfmpegError::msg("av_frame_alloc/av_packet_alloc failed"));
+            }
+        }
+        Ok(dec)
+    }
+
+    /// Decodes one Opus packet into interleaved `f32` samples.
+    pub fn decode(&mut self, packet: &[u8]) -> Result<Vec<f32>, FfmpegError> {
+        // SAFETY: `pkt` and `ctx` are valid and exclusively owned.
+        unsafe {
+            let r = ffi::av_new_packet(self.pkt, packet.len() as i32);
+            if r < 0 {
+                return Err(FfmpegError::av("av_new_packet", r));
+            }
+            ptr::copy_nonoverlapping(packet.as_ptr(), (*self.pkt).data, packet.len());
+            let r = ffi::avcodec_send_packet(self.ctx, self.pkt);
+            ffi::av_packet_unref(self.pkt);
+            if r < 0 {
+                return Err(FfmpegError::av("avcodec_send_packet (opus)", r));
+            }
+        }
+
+        let mut out = Vec::new();
+        loop {
+            // SAFETY: `ctx` and `frame` are valid; frame buffers stay valid until `av_frame_unref`.
+            unsafe {
+                let r = ffi::avcodec_receive_frame(self.ctx, self.frame);
+                if r == EAGAIN || r == averror_eof() {
+                    return Ok(out);
+                }
+                if r < 0 {
+                    return Err(FfmpegError::av("avcodec_receive_frame (opus)", r));
+                }
+                let f = &*self.frame;
+                let ns = f.nb_samples.max(0) as usize;
+                let ch = self.channels;
+                let fmt = f.format;
+                if fmt == ffi::AVSampleFormat::AV_SAMPLE_FMT_FLTP as i32 {
+                    out.reserve(ns * ch);
+                    let planes: Vec<&[f32]> = (0..ch)
+                        .map(|c| std::slice::from_raw_parts(f.data[c].cast::<f32>(), ns))
+                        .collect();
+                    for i in 0..ns {
+                        for p in &planes {
+                            out.push(p[i]);
+                        }
+                    }
+                } else if fmt == ffi::AVSampleFormat::AV_SAMPLE_FMT_FLT as i32 {
+                    let s = std::slice::from_raw_parts(f.data[0].cast::<f32>(), ns * ch);
+                    out.extend_from_slice(s);
+                } else if fmt == ffi::AVSampleFormat::AV_SAMPLE_FMT_S16 as i32 {
+                    let s = std::slice::from_raw_parts(f.data[0].cast::<i16>(), ns * ch);
+                    out.extend(s.iter().map(|&v| f32::from(v) / 32768.0));
+                } else {
+                    ffi::av_frame_unref(self.frame);
+                    return Err(FfmpegError::msg(format!(
+                        "unsupported decoded audio format {fmt}"
+                    )));
+                }
+                ffi::av_frame_unref(self.frame);
+            }
+        }
+    }
+}
+
+impl Drop for OpusDecoder {
+    fn drop(&mut self) {
+        // SAFETY: owned pointers, null-safe free functions.
+        unsafe {
+            ffi::av_frame_free(&mut self.frame);
+            ffi::av_packet_free(&mut self.pkt);
+            ffi::avcodec_free_context(&mut self.ctx);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,6 +512,29 @@ mod tests {
         assert!(count > 0, "decoder produced no samples");
         let rms = (rms_sum / count as f64).sqrt();
         // A 0.5 amplitude sine has an RMS of about 0.354.
+        assert!((rms - 0.354).abs() < 0.05, "decoded RMS {rms}");
+    }
+
+    #[test]
+    fn opus_decoder_roundtrips_encoder() {
+        if !opus_available() || !opus_decoder_available() {
+            return;
+        }
+        let mut enc = create_opus_encoder(2).unwrap();
+        let mut dec = OpusDecoder::open(2, &enc.codec_config()).unwrap();
+        let mut rms_sum = 0.0f64;
+        let mut count = 0usize;
+        for n in 0..80 {
+            let pkt = enc.encode(&sine(2, n)).unwrap();
+            let pcm = dec.decode(&pkt).unwrap();
+            if n >= 20 {
+                for &s in pcm.iter().step_by(2) {
+                    rms_sum += f64::from(s).powi(2);
+                    count += 1;
+                }
+            }
+        }
+        let rms = (rms_sum / count as f64).sqrt();
         assert!((rms - 0.354).abs() < 0.05, "decoded RMS {rms}");
     }
 }

@@ -263,6 +263,41 @@ cargo check --target aarch64-linux-android -p ezd-proto -p ezd-link
 | `ezd-input` | Client input engine: palm rejection, S Pen gestures, local zoom. |
 | `ezd-android` | Android native library (JNI, AMediaCodec); the app itself is in `android/`. |
 | `ezd-fake-client` | Desktop stand-in for the Android client (decodes, measures latency). |
+| `ezd-desktop-client` | Use a Windows or Linux desktop as the display: a window with locally drawn cursor and mouse/keyboard input. |
+
+## Using another PC as the display (Windows ↔ Linux)
+
+`ezd-desktop-client` uses a Windows or Linux computer instead of a tablet as the display. The host
+still creates the real virtual monitor; the second PC shows the stream in a window, draws the
+cursor locally and sends mouse and keyboard input back. Both directions work, because the client is
+cross-platform and the host already exists on both operating systems:
+
+| Host (virtual monitor) | Display (desktop client) |
+| --- | --- |
+| Windows | Windows or Linux |
+| Linux (KDE Plasma 6) | Windows or Linux |
+
+USB/ADB is Android-only, so PC-to-PC sessions use TCP on a trusted LAN or the encrypted Wi-Fi
+listener:
+
+```
+# Host: open the TCP listener to the LAN, or use the encrypted Wi-Fi listener
+ezd-host run --listen 0.0.0.0:27183
+ezd-host run --wifi
+
+# Display PC
+cargo run --release -p ezd-desktop-client -- --wifi <host-ip>:27183 --pin 123456
+cargo run --release -p ezd-desktop-client -- --connect <host-ip>:27183
+```
+
+Started without arguments, `ezd-desktop-client` shows a settings window where the host, transport,
+display size and auto-connect are configured once; after that, opening the app just connects. The
+client forwards keyboard and mouse input to the host, and **F12** pauses and resumes that
+forwarding so you can always take control of the local machine back; when the host is on the same
+machine (a loopback address) it starts paused, because forwarding there would echo input back into
+the same desktop. See
+[crates/ezd-desktop-client/README.md](/LibreStatic/ezdisplay/blob/main/crates/ezd-desktop-client/README.md)
+for the current limitations (CPU RGB conversion, no audio playback yet).
 
 ## Trying it without a tablet (fake loopback)
 

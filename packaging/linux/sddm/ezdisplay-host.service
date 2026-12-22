@@ -1,0 +1,16 @@
+# Install to ~/.config/systemd/user/ezdisplay-host.service
+# Enable with: systemctl --user enable --now ezdisplay-host.service
+
+[Unit]
+Description=ezdisplay host (KDE Plasma Wayland session)
+PartOf=graphical-session.target
+After=graphical-session.target pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/ezd-host run --source virtual --listen 0.0.0.0:27183
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target

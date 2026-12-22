@@ -68,6 +68,10 @@ pub struct ClientSnapshot {
     pub inputs_sent: u64,
     /// Colour description of the stream (protocol 0.5); BT.709 SDR until the host sends one.
     pub stream_color: StreamColor,
+    /// Wire protocol minor announced by the host `Hello`, if connected.
+    pub host_proto_minor: Option<u16>,
+    /// Host OS string announced in `HostCaps.os`, if connected.
+    pub host_os: Option<String>,
 }
 
 pub(crate) struct Inner {
@@ -260,6 +264,7 @@ impl ClientHandle {
             Message::Pen(_)
             | Message::Touch(_)
             | Message::PointerButton(_)
+            | Message::PointerMove(_)
             | Message::Scroll(_) => {}
             Message::Key(_) => {
                 let keys = lock(&self.0.snapshot)
@@ -290,6 +295,16 @@ impl ClientHandle {
     /// Latest `ClientOptions` the host sent, if any.
     pub fn client_options(&self) -> Option<ClientOptions> {
         lock(&self.0.snapshot).client_options
+    }
+
+    /// Protocol minor announced by the host `Hello`, if connected.
+    pub fn host_proto_minor(&self) -> Option<u16> {
+        lock(&self.0.snapshot).host_proto_minor
+    }
+
+    /// Operating system announced by `HostCaps.os`, if connected.
+    pub fn host_os(&self) -> Option<String> {
+        lock(&self.0.snapshot).host_os.clone()
     }
 
     /// Colour description of the current stream; set before the decoder is created, BT.709 8-bit
@@ -358,6 +373,12 @@ impl ClientHandle {
 
     pub(crate) fn store_stream_color(&self, c: StreamColor) {
         lock(&self.0.snapshot).stream_color = c;
+    }
+
+    pub(crate) fn store_host_info(&self, proto_minor: u16, os: String) {
+        let mut s = lock(&self.0.snapshot);
+        s.host_proto_minor = Some(proto_minor);
+        s.host_os = Some(os);
     }
 
     pub(crate) fn store_input_status(&self, st: InputStatus) {

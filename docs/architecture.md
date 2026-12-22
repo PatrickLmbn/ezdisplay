@@ -27,6 +27,7 @@ flowchart TB
     LIN --> FF
     FF --> CORE["ezd-host-core<br/>session, traits"]
     FAKE["ezd-fake-client<br/>desktop test client"] --> FF
+    DESK["ezd-desktop-client<br/>Windows/Linux client app"] --> FF
   end
   subgraph TAB["Tablet"]
     APP["android/<br/>Kotlin app (UI, SurfaceView)"] -- JNI --> AND["ezd-android<br/>native lib, AMediaCodec"]
@@ -42,6 +43,7 @@ flowchart TB
   end
   CORE --> LINK
   FAKE --> CLC
+  DESK --> CLC
   AND --> CLC
   AND --> INP
 ```
@@ -59,6 +61,7 @@ left out. The platform backends are only built on their own OS.
 | `crates/ezd-host` | Host CLI: `run`, `diag`, `vdd` (driver status, setup, install, uninstall). |
 | `crates/ezd-tray` | The PC app (`ezdisplay`): tray icon and menu plus a settings and statistics window (egui), autostart, single instance. |
 | `crates/ezd-fake-client` | Desktop stand-in for the Android client (decode, latency stats, frame dumps). |
+| `crates/ezd-desktop-client` | Cross-platform Windows/Linux desktop client: winit window, `softbuffer` presentation, locally drawn cursor, winit-to-protocol mouse/keyboard input; TCP or Wi-Fi transport. |
 | `crates/ezd-host-linux` | Linux backends (Phase 1c): KDE, GNOME, Sway, Hyprland and X11 virtual outputs, PipeWire DMA-BUF, Wayland shm and X11 shm capture, VAAPI/NVENC. |
 | `crates/ezd-host-windows` | Windows backends (Phase 1d): Virtual Display Driver, DXGI adapter policy, Desktop Duplication, D3D11 encoders. |
 | `crates/ezd-client-core` | Client session shared by the Android library and the fake client: handshake, receive loop, frame acks, clock sync, cursor cache. |

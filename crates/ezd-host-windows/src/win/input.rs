@@ -13,7 +13,7 @@ use crate::input_map::{
     RateLimit, Rect, TouchContactOut, TouchTracker, mask,
 };
 use ezd_host_core::{InputBackend, InputSink, InputTarget, PenMode};
-use ezd_proto::{InputStatus, Key, PenSample, PointerButton, Scroll, TouchFrame};
+use ezd_proto::{InputStatus, Key, PenSample, PointerButton, PointerMove, Scroll, TouchFrame};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{E_INVALIDARG, POINT, RECT};
@@ -306,8 +306,14 @@ impl InputBackend for WinInputBackend {
                 h: out.mode.height as i32,
             },
         };
+        // Clients without a stylus send hover PenSamples to move the host mouse pointer.
+        let pen_mode = if target.client.stylus {
+            target.pen_mode
+        } else {
+            PenMode::Mouse
+        };
         let mut notes = Vec::new();
-        let pen_dev = if target.pen_mode == PenMode::Tablet {
+        let pen_dev = if pen_mode == PenMode::Tablet {
             Device::pen()
                 .map_err(|e| {
                     notes.push(format!(
@@ -332,7 +338,7 @@ impl InputBackend for WinInputBackend {
             screen.y,
             screen.w,
             screen.h,
-            match (target.pen_mode, pen_dev.is_some()) {
+            match (pen_mode, pen_dev.is_some()) {
                 (PenMode::Mouse, _) => "as mouse",
                 (_, true) => "device",
                 (_, false) => "unavailable",
@@ -347,7 +353,7 @@ impl InputBackend for WinInputBackend {
             gdi_name: out.name.clone(),
             screen,
             screen_checked: Instant::now(),
-            pen_mode: target.pen_mode,
+            pen_mode,
             pen_dev,
             touch_dev,
             pen: PenTracker::default(),
@@ -514,6 +520,12 @@ impl InputSink for WinInputSink {
     fn button(&mut self, b: &PointerButton) {
         self.refresh_screen(false);
         let events = input_map::button_inputs(self.screen, b);
+        self.send(&events);
+    }
+
+    fn pointer_move(&mut self, p: &PointerMove) {
+        self.refresh_screen(false);
+        let events = input_map::move_inputs(self.screen, p);
         self.send(&events);
     }
 

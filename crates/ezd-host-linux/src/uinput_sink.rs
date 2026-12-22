@@ -12,7 +12,9 @@ use evdev::{
     PropType, RelativeAxisCode as Rel, UinputAbsSetup,
 };
 use ezd_host_core::{InputBackend, InputSink, InputTarget, PenMode};
-use ezd_proto::{InputStatus, Key as HidKey, PenSample, PointerButton, Scroll, TouchFrame};
+use ezd_proto::{
+    InputStatus, Key as HidKey, PenSample, PointerButton, PointerMove, Scroll, TouchFrame,
+};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -286,6 +288,12 @@ impl InputSink for UinputSink {
         self.pointer_write(frames);
     }
 
+    fn pointer_move(&mut self, p: &PointerMove) {
+        let m = self.mapper();
+        let frames = self.pointer_enc.move_to(p, &m);
+        self.pointer_write(frames);
+    }
+
     fn scroll(&mut self, s: &Scroll) {
         let m = self.mapper();
         let frames = self.pointer_enc.scroll(s, &m);
@@ -401,7 +409,9 @@ impl InputBackend for UinputBackend {
     fn create(&self, target: &InputTarget) -> Result<Box<dyn InputSink>, String> {
         let d = &target.client.display;
         let mm = physical_mm(d.width_px, d.height_px, d.density_dpi);
-        let mouse = target.pen_mode == PenMode::Mouse;
+        // Clients without a stylus (such as desktop clients) send hover PenSamples to steer the
+        // host pointer, so route them through the mouse pointer even when pen_mode is Tablet.
+        let mouse = target.pen_mode == PenMode::Mouse || !target.client.stylus;
         let mut notes: Vec<String> = Vec::new();
 
         let mut pointer = create_pointer().map_err(|e| open_error(&e))?;
@@ -529,7 +539,11 @@ impl InputBackend for UinputBackend {
                 None
             },
             keyboard,
-            pen_mode: target.pen_mode,
+            pen_mode: if mouse {
+                PenMode::Mouse
+            } else {
+                target.pen_mode
+            },
             caps,
             note: notes.join("; "),
             write_failed: false,

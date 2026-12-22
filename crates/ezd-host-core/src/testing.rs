@@ -8,7 +8,7 @@ use crate::source::{
 use crate::time::now_us;
 use ezd_proto::{
     AudioVolume, Codec, CursorShape, CursorState, EncoderCaps, InputStatus, Key, PenSample,
-    PointerButton, Scroll, StreamConfig, TouchFrame,
+    PointerButton, PointerMove, Scroll, StreamConfig, TouchFrame,
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -317,6 +317,8 @@ pub enum InputCall {
     Touch(TouchFrame),
     /// `InputSink::button`.
     Button(PointerButton),
+    /// `InputSink::pointer_move`.
+    PointerMove(PointerMove),
     /// `InputSink::scroll`.
     Scroll(Scroll),
     /// `InputSink::key`.
@@ -402,6 +404,9 @@ impl InputSink for RecordingSink {
     }
     fn button(&mut self, b: &PointerButton) {
         self.push(InputCall::Button(*b));
+    }
+    fn pointer_move(&mut self, p: &PointerMove) {
+        self.push(InputCall::PointerMove(*p));
     }
     fn scroll(&mut self, s: &Scroll) {
         self.push(InputCall::Scroll(*s));

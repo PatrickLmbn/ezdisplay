@@ -4,7 +4,7 @@ use crate::{ClientHandle, now_us};
 use ezd_link::{Link, MuxError, MuxReceiver, MuxSender};
 use ezd_proto::{
     AudioConfig, AudioPacket, AudioVolume, Bye, ClientAudio, ClientCaps, ClientHdr, ClientPrefs,
-    CursorShape, CursorState, FrameAck, Hello, Message, Ping, Pong, Role, StreamColor,
+    CursorShape, CursorState, FrameAck, Hello, InputStatus, Message, Ping, Pong, Role, StreamColor,
     StreamConfig, StreamReport, VideoFrame,
 };
 use std::time::Duration;
@@ -72,6 +72,9 @@ pub trait ClientHandler: Send {
 
     /// A cursor state (already stored in the handle).
     fn on_cursor_state(&mut self, _state: &CursorState) {}
+
+    /// Host input capabilities (`InputStatus`, already stored in the handle).
+    fn on_input_status(&mut self, _status: &InputStatus) {}
 }
 
 /// Settings of a client session.
@@ -278,11 +281,12 @@ pub async fn run_client<H: ClientHandler>(
     if hello.supports_stream_prefs() && my_minor_supports_prefs {
         tx.send_control(Message::ClientPrefs(cfg.prefs))?;
     }
-    wait_for(&mut rx, &tx, "HostCaps", wait, |m| match m {
+    let host_caps = wait_for(&mut rx, &tx, "HostCaps", wait, |m| match m {
         Message::HostCaps(h) => Ok(h),
         o => Err(o),
     })
     .await?;
+    handle.store_host_info(hello.proto_minor, host_caps.os);
     // `StreamColor` (0.5) and `AudioConfig` (0.7) may precede `StreamConfig`; without the colour
     // the stream is BT.709 8-bit.
     let mut color = StreamColor::sdr_bt709();
@@ -488,7 +492,8 @@ fn on_message<H: ClientHandler>(
             Ok(None)
         }
         Message::InputStatus(st) => {
-            handle.store_input_status(st);
+            handle.store_input_status(st.clone());
+            handler.on_input_status(&st);
             Ok(None)
         }
         Message::ClientOptions(o) => {

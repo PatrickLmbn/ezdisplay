@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# One-command demo: start a synthetic host and show it in the desktop client window.
+# Close the window to stop both.
+
+set -euo pipefail
+
+ROOT="/home/peanut/Desktop/opencode/ezdisplay"
+HOST_BIN="$ROOT/target/debug/ezd-host"
+CLIENT_BIN="$ROOT/target/release/ezd-desktop-client"
+PORT="29183"
+
+for bin in "$HOST_BIN" "$CLIENT_BIN"; do
+    if [[ ! -x "$bin" ]]; then
+        echo "Missing binary: $bin" >&2
+        exit 1
+    fi
+done
+
+"$HOST_BIN" run --source synthetic --listen "127.0.0.1:$PORT" &
+host_pid=$!
+trap 'kill "$host_pid" 2>/dev/null || true' EXIT
+
+sleep 1
+"$CLIENT_BIN" --connect "127.0.0.1:$PORT" --windowed --width 640 --height 360

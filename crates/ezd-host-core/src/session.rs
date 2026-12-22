@@ -557,6 +557,7 @@ pub async fn run_host_session_with(
                     m @ (Message::Pen(_)
                     | Message::Touch(_)
                     | Message::PointerButton(_)
+                    | Message::PointerMove(_)
                     | Message::Scroll(_)
                     | Message::Key(_)),
                 )) => match &input_tx {

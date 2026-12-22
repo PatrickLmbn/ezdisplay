@@ -162,6 +162,8 @@ const INPUT_BACKLOG: usize = 128;
 enum InputClass {
     /// Pen sample with these flags.
     Pen(u8),
+    /// Mouse pointer move.
+    PointerMove,
     /// Touch frame whose contacts are all `MOVE`, with this set of ids.
     TouchMove([u64; 4]),
     /// Never coalesced.
@@ -172,6 +174,7 @@ impl InputClass {
     fn of(msg: &Message) -> InputClass {
         match msg {
             Message::Pen(p) => InputClass::Pen(p.flags),
+            Message::PointerMove(_) => InputClass::PointerMove,
             Message::Touch(t)
                 if !t.contacts.is_empty()
                     && t.contacts.iter().all(|c| c.phase == TouchContact::MOVE) =>
@@ -368,7 +371,8 @@ impl MuxSender {
                 | Message::Touch(_)
                 | Message::PointerButton(_)
                 | Message::Scroll(_)
-                | Message::Key(_) => {
+                | Message::Key(_)
+                | Message::PointerMove(_) => {
                     let class = InputClass::of(msg);
                     let replace = class != InputClass::Other
                         && q.input.len() >= INPUT_BACKLOG

@@ -713,6 +713,51 @@ fn mode_of(req: &OutputRequest, rect: Rect) -> DisplayMode {
     }
 }
 
+/// Selects an existing RandR monitor for `--output <requested>`.
+///
+/// `"primary"` and `"auto"` (case-insensitive) pick the primary non-virtual monitor, then the
+/// first non-virtual monitor, falling back to the full X11 root screen when RandR lists none
+/// (useful for headless X11 login greeters such as SDDM).
+pub fn select_monitor(
+    mons: &[MonitorRect],
+    requested: &str,
+    screen: (u32, u32),
+) -> Result<(String, Rect), String> {
+    if requested.eq_ignore_ascii_case("primary") || requested.eq_ignore_ascii_case("auto") {
+        let non_virtual = |m: &&MonitorRect| m.name != MONITOR_NAME;
+        if let Some(m) = mons
+            .iter()
+            .filter(non_virtual)
+            .find(|m| m.primary)
+            .or_else(|| mons.iter().find(non_virtual))
+        {
+            return Ok((m.name.clone(), m.rect));
+        }
+        if screen.0 > 0 && screen.1 > 0 {
+            return Ok((
+                "X11-screen".to_string(),
+                Rect {
+                    x: 0,
+                    y: 0,
+                    w: screen.0,
+                    h: screen.1,
+                },
+            ));
+        }
+        return Err("the X server has no active monitors or usable screen size".to_string());
+    }
+    let m = mons.iter().find(|m| m.name == requested).ok_or_else(|| {
+        format!(
+            "the X server has no monitor called {requested} (monitors: {})",
+            mons.iter()
+                .map(|m| m.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
+    Ok((m.name.clone(), m.rect))
+}
+
 fn open(req: &OutputRequest) -> Result<OpenedOutput, String> {
     let (conn, screen_num) = connect()?;
     let screen = &conn.setup().roots[screen_num];
@@ -728,25 +773,18 @@ fn open(req: &OutputRequest) -> Result<OpenedOutput, String> {
     require_randr_15(&conn)?;
 
     if req.kind == SourceKind::Monitor {
-        let name = req.output_name.clone().ok_or("no output name to capture")?;
+        let requested = req.output_name.as_deref().unwrap_or("primary");
         let mons = monitors(&conn, root)?;
-        let m = mons.iter().find(|m| m.name == name).ok_or_else(|| {
-            format!(
-                "the X server has no monitor called {name} (monitors: {})",
-                mons.iter()
-                    .map(|m| m.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
+        let (name, rect) = select_monitor(&mons, requested, original)?;
+        tracing::info!(%name, ?rect, "X11 capturing existing monitor");
         return Ok(OpenedOutput {
             frames: FrameSource::X11 {
-                rect: (m.rect.x, m.rect.y, m.rect.w, m.rect.h),
+                rect: (rect.x, rect.y, rect.w, rect.h),
             },
             info: Some(OutputInfo {
                 name,
-                mode: mode_of(req, m.rect),
-                origin: (m.rect.x, m.rect.y),
+                mode: mode_of(req, rect),
+                origin: (rect.x, rect.y),
                 adapter: None,
             }),
             guard: Box::new(()),
@@ -1001,5 +1039,35 @@ mod tests {
         assert!(!a.intersects(&r(100, 0, 10, 10)));
         assert!(!a.intersects(&r(0, 100, 10, 10)));
         assert!(a.intersects(&r(-5, -5, 10, 10)));
+    }
+
+    #[test]
+    fn select_monitor_picks_primary_or_first_or_screen() {
+        let m1 = MonitorRect {
+            name: "HDMI-1".into(),
+            primary: false,
+            rect: r(0, 0, 1280, 720),
+            mm: (0, 0),
+        };
+        let m2 = MonitorRect {
+            name: "DP-1".into(),
+            primary: true,
+            rect: r(1280, 0, 1920, 1080),
+            mm: (0, 0),
+        };
+        let (name, rect) =
+            select_monitor(&[m1.clone(), m2.clone()], "primary", (3200, 1080)).unwrap();
+        assert_eq!(name, "DP-1");
+        assert_eq!(rect, m2.rect);
+
+        let (name, rect) = select_monitor(std::slice::from_ref(&m1), "auto", (1280, 720)).unwrap();
+        assert_eq!(name, "HDMI-1");
+        assert_eq!(rect, m1.rect);
+
+        let (name, rect) = select_monitor(&[], "primary", (1920, 1080)).unwrap();
+        assert_eq!(name, "X11-screen");
+        assert_eq!(rect, r(0, 0, 1920, 1080));
+
+        assert!(select_monitor(&[m1], "VGA-1", (1280, 720)).is_err());
     }
 }

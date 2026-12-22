@@ -5,7 +5,9 @@
 
 use crate::kscreen::KOutput;
 use evdev::{AbsoluteAxisCode as Abs, EventType, KeyCode as Key, RelativeAxisCode as Rel};
-use ezd_proto::{Key as HidKey, PenSample, PointerButton, Scroll, TouchContact, TouchFrame};
+use ezd_proto::{
+    Key as HidKey, PenSample, PointerButton, PointerMove, Scroll, TouchContact, TouchFrame,
+};
 
 /// One evdev event: `(type, code, value)`.
 pub type Ev = (u16, u16, i32);
@@ -432,6 +434,9 @@ impl Mapper {
 #[derive(Debug, Default)]
 pub struct PointerEncoder {
     buttons: [bool; 3],
+    /// Left/right state driven by `pen_as_mouse`, kept separate from `PointerButton` so hover
+    /// moves never release a mouse button held during a drag.
+    pen_buttons: [bool; 2],
     mods: [bool; 2],
     wheel_acc: (i32, i32),
 }
@@ -449,6 +454,11 @@ impl PointerEncoder {
             abs(Abs::ABS_X, i32::from(p.0)),
             abs(Abs::ABS_Y, i32::from(p.1)),
         ]
+    }
+
+    /// A mouse pointer move to `(x, y)` without touching button state.
+    pub fn move_to(&mut self, p: &PointerMove, m: &Mapper) -> Vec<Frame> {
+        vec![Self::position(m.map(p.x, p.y))]
     }
 
     /// A button press or release at `(x, y)`: a move frame, then the button frame.
@@ -538,9 +548,11 @@ impl PointerEncoder {
         };
         let mut f = Frame::new();
         for (i, &w) in want.iter().enumerate() {
-            if self.buttons[i] != w {
-                self.buttons[i] = w;
-                f.push(key(BUTTONS[i], i32::from(w)));
+            if self.pen_buttons[i] != w {
+                self.pen_buttons[i] = w;
+                if !self.buttons[i] {
+                    f.push(key(BUTTONS[i], i32::from(w)));
+                }
             }
         }
         if !f.is_empty() {
@@ -553,7 +565,9 @@ impl PointerEncoder {
     pub fn release_all(&mut self) -> Vec<Frame> {
         let mut f = Frame::new();
         for (i, b) in self.buttons.iter_mut().enumerate() {
-            if std::mem::take(b) {
+            let was_down = std::mem::take(b)
+                || (i < self.pen_buttons.len() && std::mem::take(&mut self.pen_buttons[i]));
+            if was_down {
                 f.push(key(BUTTONS[i], 0));
             }
         }
@@ -1144,6 +1158,26 @@ mod tests {
     }
 
     #[test]
+    fn pointer_move_keeps_held_button_for_dragging() {
+        let mut e = PointerEncoder::new();
+        let m = Mapper::identity();
+        e.button(&btn(10, 20, PointerButton::LEFT, true), &m);
+        let moved = e.move_to(
+            &PointerMove {
+                t_us: 1,
+                x: 200,
+                y: 300,
+            },
+            &m,
+        );
+        assert_eq!(
+            moved,
+            vec![vec![(A, code(Abs::ABS_X), 200), (A, code(Abs::ABS_Y), 300)]]
+        );
+        assert_eq!(e.release_all(), vec![vec![(K, Key::BTN_LEFT.0, 0)]]);
+    }
+
+    #[test]
     fn scroll_hires_notches_and_flip() {
         let mut e = PointerEncoder::new();
         let m = Mapper::identity();
@@ -1220,6 +1254,31 @@ mod tests {
             f,
             vec![vec![(K, Key::BTN_LEFT.0, 0), (K, Key::BTN_RIGHT.0, 0)]]
         );
+    }
+
+    #[test]
+    fn hover_pen_as_mouse_does_not_release_held_pointer_button() {
+        let mut e = PointerEncoder::new();
+        let m = Mapper::identity();
+        let down = e.button(
+            &PointerButton {
+                t_us: 0,
+                x: 5,
+                y: 5,
+                button: PointerButton::LEFT,
+                pressed: true,
+            },
+            &m,
+        );
+        assert_eq!(down.len(), 2);
+        // Hovering via pen_as_mouse moves the pointer without releasing BTN_LEFT.
+        let moved = e.pen_as_mouse(&ps(20, 30, 0, HOVER), &m);
+        assert_eq!(
+            moved,
+            vec![vec![(A, code(Abs::ABS_X), 20), (A, code(Abs::ABS_Y), 30)]]
+        );
+        let rel = e.release_all();
+        assert_eq!(rel, vec![vec![(K, Key::BTN_LEFT.0, 0)]]);
     }
 
     fn hk(usage: u16, pressed: bool) -> HidKey {

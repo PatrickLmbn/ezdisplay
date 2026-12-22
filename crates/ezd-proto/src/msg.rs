@@ -114,6 +114,12 @@ impl Hello {
         self.proto_minor >= crate::MINOR_STREAM_PREFS
     }
 
+    /// True if the peer speaks at least protocol minor
+    /// [`MINOR_POINTER_MOVE`](crate::MINOR_POINTER_MOVE) (`PointerMove`).
+    pub fn supports_pointer_move(&self) -> bool {
+        self.proto_minor >= crate::MINOR_POINTER_MOVE
+    }
+
     /// Fails with [`ProtoError::VersionMismatch`] if the peer's major differs from ours.
     pub fn check_compatible(&self) -> Result<()> {
         if self.proto_major != crate::PROTOCOL_MAJOR {
@@ -470,6 +476,20 @@ impl PointerButton {
     pub const RIGHT: u8 = 1;
     /// Button: middle.
     pub const MIDDLE: u8 = 2;
+}
+
+/// Mouse-style pointer move (input channel, client to host, protocol 0.9).
+///
+/// Moves the host mouse pointer directly without entering pen proximity. Coordinates are
+/// normalized over the stream (see [`NORM_MAX`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PointerMove {
+    /// Client monotonic clock, microseconds.
+    pub t_us: u64,
+    /// X, normalized (see [`NORM_MAX`]).
+    pub x: u16,
+    /// Y, normalized (see [`NORM_MAX`]).
+    pub y: u16,
 }
 
 /// Scroll or zoom wheel event (input channel, client to host).
@@ -1107,6 +1127,8 @@ pub enum Message {
     Scroll(Scroll),
     /// Input/5 (0.4), client to host.
     Key(Key),
+    /// Input/6 (0.9), client to host.
+    PointerMove(PointerMove),
     /// Cursor/1.
     CursorShape(CursorShape),
     /// Cursor/2.
@@ -1125,7 +1147,8 @@ impl Message {
             | Message::Touch(_)
             | Message::PointerButton(_)
             | Message::Scroll(_)
-            | Message::Key(_) => Channel::Input,
+            | Message::Key(_)
+            | Message::PointerMove(_) => Channel::Input,
             Message::CursorShape(_) | Message::CursorState(_) => Channel::Cursor,
             Message::VideoFrame(_) => Channel::Video,
             Message::AudioPacket(_) => Channel::Audio,
@@ -1163,6 +1186,7 @@ impl Message {
             Message::PointerButton(_) => 3,
             Message::Scroll(_) => 4,
             Message::Key(_) => 5,
+            Message::PointerMove(_) => 6,
             Message::CursorShape(_) => 1,
             Message::CursorState(_) => 2,
             Message::VideoFrame(_) => 1,
@@ -1205,6 +1229,7 @@ pub fn encode_message(msg: &Message) -> Result<(Channel, u8, Vec<u8>)> {
         Message::PointerButton(m) => enc(m)?,
         Message::Scroll(m) => enc(m)?,
         Message::Key(m) => enc(m)?,
+        Message::PointerMove(m) => enc(m)?,
         Message::CursorShape(m) => enc(m)?,
         Message::CursorState(m) => enc(m)?,
         Message::VideoFrame(m) => enc(m)?,
@@ -1257,6 +1282,7 @@ pub fn decode_message(channel: u8, kind: u8, payload: &[u8]) -> Result<Option<Me
         (Channel::Input, 3) => Message::PointerButton(dec(c, k, payload)?),
         (Channel::Input, 4) => Message::Scroll(dec(c, k, payload)?),
         (Channel::Input, 5) => Message::Key(dec(c, k, payload)?),
+        (Channel::Input, 6) => Message::PointerMove(dec(c, k, payload)?),
         (Channel::Cursor, 1) => Message::CursorShape(dec(c, k, payload)?),
         (Channel::Cursor, 2) => Message::CursorState(dec(c, k, payload)?),
         (Channel::Video, 1) => Message::VideoFrame(dec(c, k, payload)?),
@@ -1439,6 +1465,11 @@ mod tests {
                 t_us: 8,
                 usage: Key::LEFT_CTRL,
                 pressed: true,
+            }),
+            Message::PointerMove(PointerMove {
+                t_us: 9,
+                x: 32000,
+                y: 16000,
             }),
             Message::CursorShape(CursorShape {
                 shape_id: 9,

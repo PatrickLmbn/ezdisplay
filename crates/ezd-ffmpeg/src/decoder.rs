@@ -91,7 +91,10 @@ impl Decoder {
         };
         // SAFETY: ctx is exclusively owned and not yet opened; Drop frees partially built state.
         unsafe {
-            (*ctx).thread_count = 1;
+            // Slice threading decodes multi-slice frames in parallel with zero frame buffering delay
+            // (unlike FF_THREAD_FRAME).
+            (*ctx).thread_type = ffi::FF_THREAD_SLICE as i32;
+            (*ctx).thread_count = 0;
             (*ctx).flags |= ffi::AV_CODEC_FLAG_LOW_DELAY as i32;
             let r = ffi::avcodec_open2(ctx, c, ptr::null_mut());
             if r < 0 {
@@ -165,9 +168,14 @@ impl Decoder {
                 let (w, h) = (f.width as usize, f.height as usize);
                 let fmt = f.format;
                 let plane = |i: usize, row_len: usize, rows: usize| -> Vec<u8> {
+                    let stride = f.linesize[i] as usize;
+                    if stride == row_len {
+                        let total = row_len * rows;
+                        return std::slice::from_raw_parts(f.data[i], total).to_vec();
+                    }
                     let mut v = Vec::with_capacity(row_len * rows);
                     for y in 0..rows {
-                        let p = f.data[i].add(y * f.linesize[i] as usize);
+                        let p = f.data[i].add(y * stride);
                         v.extend_from_slice(std::slice::from_raw_parts(p, row_len));
                     }
                     v
