@@ -2,21 +2,20 @@
 
 <img src="packaging/linux/com.librestatic.ezdisplay.svg" width="112" alt="ezdisplay icon">
 
-# ezdisplay
+# ezdisplay (Desktop Client & Headless Fork)
 
-**Turn your Android tablet into a real extended monitor and pen display for your PC, over a USB cable, with very low latency.**
+**Turn another PC or Android tablet into a real extended monitor for your Windows or Linux machine, with low-latency video, native mouse & keyboard, and synced audio.**
 
-[![CI](https://github.com/LibreStatic/ezdisplay/actions/workflows/ci.yml/badge.svg)](https://github.com/LibreStatic/ezdisplay/actions/workflows/ci.yml)
-[![Android](https://github.com/LibreStatic/ezdisplay/actions/workflows/android.yml/badge.svg)](https://github.com/LibreStatic/ezdisplay/actions/workflows/android.yml)
-[![Linux packages](https://github.com/LibreStatic/ezdisplay/actions/workflows/linux-packages.yml/badge.svg)](https://github.com/LibreStatic/ezdisplay/actions/workflows/linux-packages.yml)
-[![Release](https://img.shields.io/github/v/release/LibreStatic/ezdisplay?include_prereleases&label=release)](https://github.com/LibreStatic/ezdisplay/releases)
+> **Attribution:** This repository is a fork of and inspired by [**LibreStatic/ezdisplay**](https://github.com/LibreStatic/ezdisplay). All core virtual display, capture, protocol, and Android client foundations come from upstream `LibreStatic/ezdisplay`. This fork adds a full-featured Linux/Windows desktop client (`ezd-desktop-client`) with GPU YUV420 rendering, host audio playback, native mouse hover/drag (`PointerMove`), seamless cursor-following auto-focus, a redesigned settings UI with an activity log, and headless Linux (KDE Plasma / SDDM) boot-to-login support.
+
 [![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
 
-Windows · KDE Plasma 6, GNOME, Sway and Hyprland (Wayland) · X11 · Android tablets · Rust + Kotlin
+Windows · KDE Plasma 6, GNOME, Sway and Hyprland (Wayland) · X11 · Desktop Client · Android tablets · Rust + Kotlin
 
-[Download](https://github.com/LibreStatic/ezdisplay/releases) ·
-[Install](#install) ·
+[Desktop Client](#using-another-pc-as-the-display-windows--linux) ·
 [How it works](#how-it-works) ·
+[Headless Linux Login](docs/headless-kde-login.md) ·
+[Building](#building) ·
 [Architecture](docs/architecture.md) ·
 [Protocol](docs/protocol.md)
 
@@ -268,36 +267,76 @@ cargo check --target aarch64-linux-android -p ezd-proto -p ezd-link
 ## Using another PC as the display (Windows ↔ Linux)
 
 `ezd-desktop-client` uses a Windows or Linux computer instead of a tablet as the display. The host
-still creates the real virtual monitor; the second PC shows the stream in a window, draws the
-cursor locally and sends mouse and keyboard input back. Both directions work, because the client is
-cross-platform and the host already exists on both operating systems:
+still creates a real virtual monitor; the second PC shows the stream in a window, renders video on
+the GPU, plays back the host's audio, and forwards mouse and keyboard input seamlessly. Both
+directions work because the client is cross-platform and the host runs on both operating systems:
 
 | Host (virtual monitor) | Display (desktop client) |
 | --- | --- |
 | Windows | Windows or Linux |
-| Linux (KDE Plasma 6) | Windows or Linux |
+| Linux (KDE Plasma 6 / X11) | Windows or Linux |
+
+### How the desktop client works
+
+```mermaid
+flowchart LR
+  subgraph HOST["Host PC (ezd-host)"]
+    VD["Virtual display<br/>(IddCx / KWin / X11)"] --> CAP["Capture + GPU encode<br/>(H.264 / HEVC)"]
+    AUD_SRC["System audio<br/>(PipeWire / WASAPI)"]
+    INJ["Input injection<br/>(uinput / SendInput)"]
+  end
+  subgraph CLIENT["Display PC (ezd-desktop-client)"]
+    DEC["Low-latency FFmpeg decode<br/>(zero-backlog frame drain)"] --> GL["OpenGL YUV420 shader<br/>(1:1 luma + sharpening)"]
+    AUD_OUT["PipeWire / WASAPI playback<br/>(Opus / PCM + jitter buffer)"]
+    FOCUS["Auto-focus + top island<br/>(seamless cursor enter/leave)"]
+  end
+  CAP -- "TCP or Wi-Fi (QUIC)" --> DEC
+  AUD_SRC -- "audio channel" --> AUD_OUT
+  FOCUS -- "PointerMove (0.9) + keys" --> INJ
+```
+
+- **Low-latency, sharp video:** Incoming frames are decoded with slice-threaded low-delay FFmpeg
+  and drained to the newest picture so stale frames never pile up. A custom `highp` OpenGL YUV420
+  shader uploads luma/chroma directly to the GPU with 1:1 `GL_NEAREST` luma sampling and subtle
+  contrast-adaptive sharpening. Resolution and refresh rate auto-match your local monitor by
+  default, with selectable quality and codec (`H.264` / `HEVC`).
+- **Host audio playback:** The client receives Opus or PCM audio from the host and plays it locally
+  over PipeWire (Linux) or WASAPI (Windows) with an adaptive jitter buffer and volume sync. Toggle
+  it in Settings or pass `--no-audio`.
+- **Native mouse hovering & dragging:** Protocol `0.9` adds a dedicated `PointerMove` input message
+  with coalescing in `ezd-link`, allowing real pointer hover effects (volume sliders, tooltips) and
+  smooth window dragging on the remote desktop.
+- **Seamless auto-focus & top-center island:** Move your cursor into the virtual display window and
+  focus engages automatically (including system shortcut capture so combos like `Ctrl+Alt+T` go to
+  the remote host). Move your cursor out of the window—or hover the top-center pill island—and focus
+  releases automatically so you can switch back to your local machine without clicking any lock
+  button. The top-center island provides quick access to the focus toggle, **Settings**, and
+  **Quit**.
+- **Settings UI & Activity log:** Launching `ezd-desktop-client` without arguments opens a dark
+  settings window to configure host address, transport (TCP or encrypted Wi-Fi), display geometry,
+  quality, codec, audio, auto-connect, and auto-reconnect, plus an embedded monospace Activity log
+  with one-click clipboard copy.
+- **Headless Linux boot-to-login (SDDM → KDE Plasma):** For headless mini PCs, `ezd-host` supports
+  `--output primary` / `auto` on X11 and the client automatically reconnects across the SDDM login
+  screen to Wayland session handoff. Ready-to-use SDDM and `systemd` files live in
+  `packaging/linux/sddm/` with a full setup guide in
+  [docs/headless-kde-login.md](docs/headless-kde-login.md).
 
 USB/ADB is Android-only, so PC-to-PC sessions use TCP on a trusted LAN or the encrypted Wi-Fi
 listener:
 
-```
+```sh
 # Host: open the TCP listener to the LAN, or use the encrypted Wi-Fi listener
 ezd-host run --listen 0.0.0.0:27183
 ezd-host run --wifi
 
-# Display PC
+# Display PC (or run with no arguments to open the settings window)
 cargo run --release -p ezd-desktop-client -- --wifi <host-ip>:27183 --pin 123456
 cargo run --release -p ezd-desktop-client -- --connect <host-ip>:27183
 ```
 
-Started without arguments, `ezd-desktop-client` shows a settings window where the host, transport,
-display size and auto-connect are configured once; after that, opening the app just connects. The
-client forwards keyboard and mouse input to the host, and **F12** pauses and resumes that
-forwarding so you can always take control of the local machine back; when the host is on the same
-machine (a loopback address) it starts paused, because forwarding there would echo input back into
-the same desktop. See
-[crates/ezd-desktop-client/README.md](/LibreStatic/ezdisplay/blob/main/crates/ezd-desktop-client/README.md)
-for the current limitations (CPU RGB conversion, no audio playback yet).
+See [crates/ezd-desktop-client/README.md](crates/ezd-desktop-client/README.md) for all CLI flags and
+platform details.
 
 ## Trying it without a tablet (fake loopback)
 
