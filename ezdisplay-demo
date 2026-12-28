@@ -4,8 +4,11 @@
 
 set -euo pipefail
 
-ROOT="/home/peanut/Desktop/opencode/ezdisplay"
-HOST_BIN="$ROOT/target/debug/ezd-host"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+HOST_BIN="$ROOT/target/release/ezd-host"
+if [[ ! -x "$HOST_BIN" ]]; then
+    HOST_BIN="$ROOT/target/debug/ezd-host"
+fi
 CLIENT_BIN="$ROOT/target/release/ezd-desktop-client"
 PORT="29183"
 

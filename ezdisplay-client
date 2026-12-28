@@ -8,12 +8,15 @@
 
 set -euo pipefail
 
-ROOT="/home/peanut/Desktop/opencode/ezdisplay"
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 BIN="$ROOT/target/release/ezd-desktop-client"
+if [[ ! -x "$BIN" && -x "${HOME}/.local/bin/ezdisplay-client" ]]; then
+    BIN="${HOME}/.local/bin/ezdisplay-client"
+fi
 
 if [[ ! -x "$BIN" ]]; then
     echo "Client binary not found: $BIN" >&2
-    echo "Build it with: cargo build --release -p ezd-desktop-client (in $ROOT)" >&2
+    echo "Run ./install.sh (in $ROOT) to install dependencies and build it." >&2
     exit 1
 fi
 

@@ -1,2 +1,16 @@
 #!/usr/bin/env bash
-exec /home/peanut/Desktop/opencode/ezdisplay/target/release/ezd-desktop-client --cli "$@"
+set -euo pipefail
+
+ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+BIN="$ROOT/target/release/ezd-desktop-client"
+if [[ ! -x "$BIN" && -x "${HOME}/.local/bin/ezdisplay-client" ]]; then
+    BIN="${HOME}/.local/bin/ezdisplay-client"
+fi
+
+if [[ ! -x "$BIN" ]]; then
+    echo "ezdisplay binary not found: $BIN" >&2
+    echo "Run ./install.sh (in $ROOT) to install dependencies and build it." >&2
+    exit 1
+fi
+
+exec "$BIN" --cli "$@"

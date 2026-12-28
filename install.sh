@@ -55,7 +55,7 @@ install_os_deps() {
     if command -v pacman >/dev/null 2>&1; then
         log "Detected Arch-based distro (pacman). Installing build & runtime dependencies..."
         sudo pacman -S --needed --noconfirm \
-            base-devel pkgconf clang ffmpeg pipewire libva \
+            base-devel curl pkgconf clang ffmpeg pipewire libva \
             wayland libxkbcommon libx11 libxcb libglvnd mesa \
             rsync wl-clipboard xclip
     elif command -v dnf >/dev/null 2>&1; then
@@ -66,7 +66,7 @@ install_os_deps() {
             ffmpeg_pkg="ffmpeg-devel"
         fi
         sudo dnf install -y \
-            gcc gcc-c++ make pkgconf-pkg-config clang clang-devel \
+            gcc gcc-c++ make curl pkgconf-pkg-config clang clang-devel \
             "$ffmpeg_pkg" pipewire-devel libva-devel \
             wayland-devel libxkbcommon-devel libX11-devel libxcb-devel mesa-libGL-devel \
             rsync wl-clipboard xclip
@@ -74,7 +74,7 @@ install_os_deps() {
         log "Detected Debian/Ubuntu-based distro (apt). Installing build & runtime dependencies..."
         sudo apt-get update
         sudo apt-get install -y \
-            build-essential pkg-config clang libclang-dev \
+            build-essential curl pkg-config clang libclang-dev \
             libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev \
             libswscale-dev libswresample-dev \
             libpipewire-0.3-dev libva-dev \
@@ -83,7 +83,7 @@ install_os_deps() {
     elif command -v zypper >/dev/null 2>&1; then
         log "Detected openSUSE (zypper). Installing build & runtime dependencies..."
         sudo zypper --non-interactive install \
-            gcc gcc-c++ make pkg-config clang \
+            gcc gcc-c++ make curl pkg-config clang \
             ffmpeg-7-libavcodec-devel ffmpeg-7-libavformat-devel ffmpeg-7-libavutil-devel \
             ffmpeg-7-libavfilter-devel ffmpeg-7-libswscale-devel ffmpeg-7-libswresample-devel \
             pipewire-devel libva-devel wayland-devel libxkbcommon-devel \
@@ -95,17 +95,25 @@ install_os_deps() {
 }
 
 ensure_rust() {
+    export PATH="${HOME}/.cargo/bin:${PATH}"
     if [[ -f "${HOME}/.cargo/env" ]]; then
         # shellcheck disable=SC1091
         source "${HOME}/.cargo/env"
     fi
-    if ! command -v cargo >/dev/null 2>&1; then
-        log "Rust toolchain not found. Installing rustup..."
-        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-        # shellcheck disable=SC1091
-        source "${HOME}/.cargo/env"
+    if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
+        log "Installing Rust & Cargo via rustup..."
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+        export PATH="${HOME}/.cargo/bin:${PATH}"
+        if [[ -f "${HOME}/.cargo/env" ]]; then
+            # shellcheck disable=SC1091
+            source "${HOME}/.cargo/env"
+        fi
     fi
-    log "Using $(rustc --version)"
+    if command -v rustup >/dev/null 2>&1 && ! rustc --version >/dev/null 2>&1; then
+        log "Setting default Rust toolchain to stable..."
+        rustup default stable
+    fi
+    log "Using $(rustc --version) / $(cargo --version)"
 }
 
 build_app() {
