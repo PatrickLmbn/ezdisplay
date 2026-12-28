@@ -220,6 +220,7 @@ impl WaylandGrab {
     }
 
     fn set_active(&mut self, active: bool) {
+        let _ = self.queue.dispatch_pending(&mut WaylandState);
         if active {
             if self.inhibitor.is_none() {
                 let qh = self.queue.handle();
@@ -234,6 +235,7 @@ impl WaylandGrab {
             inh.destroy();
             let _ = self.conn.flush();
         }
+        let _ = self.queue.dispatch_pending(&mut WaylandState);
     }
 }
 

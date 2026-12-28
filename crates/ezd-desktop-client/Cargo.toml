@@ -24,6 +24,7 @@ epaint_default_fonts = "0.37"
 ezd-client-core = { path = "../ezd-client-core", features = ["wifi"] }
 ezd-ffmpeg.workspace = true
 ezd-fake-client = { workspace = true, features = ["wifi"] }
+ezd-host-service = { workspace = true, default-features = false, features = ["ffmpeg", "wifi"] }
 ezd-link.workspace = true
 ezd-proto.workspace = true
 glow = "0.17"

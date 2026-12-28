@@ -1706,6 +1706,7 @@ dependencies = [
  "ezd-client-core",
  "ezd-fake-client",
  "ezd-ffmpeg",
+ "ezd-host-service",
  "ezd-link",
  "ezd-proto",
  "glow",

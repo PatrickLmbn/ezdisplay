@@ -7,6 +7,10 @@
 mod audio;
 mod client;
 mod config;
+mod ethernet;
+mod fileshare;
+mod host;
+mod icon;
 mod input;
 mod island;
 mod render;
@@ -35,10 +39,12 @@ use crate::input::InputState;
 use crate::island::{Island, IslandButton};
 use crate::render::{FrameSlot, Renderer};
 use crate::shortcut_grab::ShortcutGrab;
-use crate::ui::SettingsAction;
 
-const ENV_FROM_SETTINGS: &str = "EZD_FROM_SETTINGS";
-const EXIT_OPEN_SETTINGS: i32 = 42;
+pub(crate) const ENV_FROM_SETTINGS: &str = "EZD_FROM_SETTINGS";
+pub(crate) const EXIT_OPEN_SETTINGS: i32 = 42;
+pub(crate) const SIGNAL_OPEN_SETTINGS: &str = "EZD_SIGNAL:OPEN_SETTINGS";
+pub(crate) const CMD_QUIT_SESSION: &str = "QUIT_SESSION";
+pub(crate) const CMD_RESUME_DISPLAY: &str = "RESUME_DISPLAY";
 
 /// Events sent from the session thread to the window thread.
 #[derive(Debug)]
@@ -51,6 +57,10 @@ pub enum UserEvent {
     InputStatus,
     /// The session ended, successfully or with an error.
     SessionEnded(Result<(), String>),
+    /// Parent settings window requested disconnecting the session cleanly.
+    QuitSession,
+    /// Parent settings window requested bringing the live display back to the front.
+    ResumeDisplay,
 }
 
 #[derive(ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +147,9 @@ struct Args {
     /// Open the settings window even if other options were given.
     #[arg(long)]
     settings: bool,
+    /// Open directly on the Host tab and start exposing this PC's virtual display.
+    #[arg(long)]
+    host: bool,
 }
 
 impl Args {
@@ -188,9 +201,13 @@ struct App {
     proxy: EventLoopProxy<UserEvent>,
     session_started: bool,
     input: InputState,
-    window: Option<Arc<Window>>,
-    renderer: Option<Renderer>,
+    // Declare resources that borrow the native window/display handles BEFORE `window` so Rust's
+    // field drop order always destroys them while the native window is still alive.
     shortcut_grab: Option<ShortcutGrab>,
+    renderer: Option<Renderer>,
+    /// Custom OS cursors built from host `CursorShape`s, keyed by `shape_id`.
+    cursor_cache: HashMap<u32, CustomCursor>,
+    window: Option<Arc<Window>>,
     island: Island,
     pointer_pos: Option<(f64, f64)>,
     from_settings: bool,
@@ -215,8 +232,6 @@ struct App {
     capture_active: Option<bool>,
     /// Whether the pointer is inside the display window.
     cursor_inside: bool,
-    /// Custom OS cursors built from host `CursorShape`s, keyed by `shape_id`.
-    cursor_cache: HashMap<u32, CustomCursor>,
     /// Shape id currently applied to the window (`None` = `CursorIcon::Default`).
     active_cursor_shape: Option<u32>,
     /// Why the session ended in failure, surfaced to the settings window instead of being
@@ -437,7 +452,15 @@ impl ApplicationHandler<UserEvent> for App {
         }
         let mut attrs = Window::default_attributes()
             .with_title(self.title())
-            .with_inner_size(PhysicalSize::new(self.args.width, self.args.height));
+            .with_inner_size(PhysicalSize::new(self.args.width, self.args.height))
+            .with_window_icon(icon::winit_icon());
+        #[cfg(target_os = "linux")]
+        {
+            use winit::platform::wayland::WindowAttributesExtWayland;
+            use winit::platform::x11::WindowAttributesExtX11;
+            attrs = WindowAttributesExtWayland::with_name(attrs, icon::APP_ID, "ezdisplay-client");
+            attrs = WindowAttributesExtX11::with_name(attrs, icon::APP_ID, "ezdisplay-client");
+        }
         if !self.args.windowed {
             attrs = attrs.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
@@ -668,7 +691,20 @@ impl ApplicationHandler<UserEvent> for App {
                                 self.set_focus_lock(next, !next, elwt);
                             }
                             IslandButton::Settings => {
-                                self.close_with(DisplayOutcome::OpenSettings, elwt);
+                                if self.from_settings {
+                                    // Keep the live virtual display session running; release input
+                                    // capture, exit fullscreen (avoiding minimize, which Wayland
+                                    // cannot programmatically undo), and signal Settings to raise.
+                                    self.manually_released = false;
+                                    self.set_focus_lock(false, false, elwt);
+                                    if let Some(window) = self.window() {
+                                        window.set_fullscreen(None);
+                                    }
+                                    println!("{SIGNAL_OPEN_SETTINGS}");
+                                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                                } else {
+                                    self.close_with(DisplayOutcome::OpenSettings, elwt);
+                                }
                             }
                             IslandButton::Quit => self.close_with(DisplayOutcome::Quit, elwt),
                         }
@@ -748,6 +784,18 @@ impl ApplicationHandler<UserEvent> for App {
                 }
                 elwt.exit();
             }
+            UserEvent::QuitSession => {
+                self.close_with(DisplayOutcome::OpenSettings, elwt);
+            }
+            UserEvent::ResumeDisplay => {
+                if let Some(window) = self.window() {
+                    if !self.args.windowed {
+                        window.set_fullscreen(Some(Fullscreen::Borderless(None)));
+                    }
+                    window.focus_window();
+                    window.request_redraw();
+                }
+            }
         }
     }
 
@@ -757,6 +805,14 @@ impl ApplicationHandler<UserEvent> for App {
             None => elwt.set_control_flow(ControlFlow::Wait),
         }
     }
+
+    fn exiting(&mut self, _elwt: &ActiveEventLoop) {
+        // Destroy Wayland/OpenGL resources while the native window is still alive.
+        self.shortcut_grab = None;
+        self.renderer = None;
+        self.cursor_cache.clear();
+        self.window = None;
+    }
 }
 
 /// Runs the display window and its client session.
@@ -765,6 +821,33 @@ fn run_display(args: Args, from_settings: bool) -> Result<DisplayOutcome, String
         .build()
         .map_err(|e| e.to_string())?;
     let proxy: EventLoopProxy<UserEvent> = event_loop.create_proxy();
+
+    if from_settings {
+        let ctl_proxy = proxy.clone();
+        let _ = std::thread::Builder::new()
+            .name("ezd-stdin-ctl".into())
+            .spawn(move || {
+                use std::io::BufRead;
+                let stdin = std::io::stdin();
+                for line in stdin.lock().lines() {
+                    match line {
+                        Ok(cmd) => match cmd.trim() {
+                            CMD_QUIT_SESSION => {
+                                let _ = ctl_proxy.send_event(UserEvent::QuitSession);
+                                break;
+                            }
+                            CMD_RESUME_DISPLAY => {
+                                let _ = ctl_proxy.send_event(UserEvent::ResumeDisplay);
+                            }
+                            _ => {}
+                        },
+                        Err(_) => break,
+                    }
+                }
+                // Parent closed stdin (settings window exited); shut down cleanly.
+                let _ = ctl_proxy.send_event(UserEvent::QuitSession);
+            });
+    }
 
     let handle = ClientHandle::new();
     let frames: FrameSlot = Arc::new(std::sync::Mutex::new(None));
@@ -781,7 +864,7 @@ fn run_display(args: Args, from_settings: bool) -> Result<DisplayOutcome, String
 
 /// Removes ANSI colour escapes that `tracing_subscriber` emits into a captured log line, so the
 /// error text can be matched and shown plainly in the settings window.
-fn strip_ansi(s: &str) -> String {
+pub(crate) fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars();
     while let Some(ch) = chars.next() {
@@ -801,11 +884,6 @@ fn strip_ansi(s: &str) -> String {
     out
 }
 
-enum SpawnOutcome {
-    Quit,
-    Settings(String),
-}
-
 const MAX_LOG_LINES: usize = 200;
 
 fn push_log(logs: &mut Vec<String>, line: impl Into<String>) {
@@ -819,94 +897,6 @@ fn push_log(logs: &mut Vec<String>, line: impl Into<String>) {
         let excess = logs.len() - MAX_LOG_LINES;
         logs.drain(..excess);
     }
-}
-
-/// Starts the display in a separate process. This keeps the GUI event loop and the display event
-/// loop independent, and makes the settings window reusable after a session ends.
-fn spawn_display(config: &Config, logs: &mut Vec<String>) -> SpawnOutcome {
-    let exe = match std::env::current_exe() {
-        Ok(p) => p,
-        Err(e) => {
-            let msg = format!("Could not find the app executable: {e}");
-            push_log(logs, format!("[error] {msg}"));
-            return SpawnOutcome::Settings(msg);
-        }
-    };
-    let transport = match config.mode {
-        Mode::Tcp => "TCP",
-        Mode::Wifi => "Wi-Fi",
-    };
-    push_log(
-        logs,
-        format!(
-            "[session] Connecting to {} ({transport}, quality={}, codec={})...",
-            config.host.trim(),
-            config.quality.as_str(),
-            config.codec.as_str()
-        ),
-    );
-    let mut command = std::process::Command::new(exe);
-    command.args(config.cli_args());
-    command.env(ENV_FROM_SETTINGS, "1");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NO_WINDOW: the settings app is a GUI, do not open a console for the child.
-        command.creation_flags(0x0800_0000);
-    }
-    // Capture the child's output so a failed session can report *why* in the settings window.
-    let output = match command
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .output()
-    {
-        Ok(o) => o,
-        Err(e) => {
-            let msg = format!("Could not start the display process: {e}");
-            push_log(logs, format!("[error] {msg}"));
-            return SpawnOutcome::Settings(msg);
-        }
-    };
-    let stdout = strip_ansi(&String::from_utf8_lossy(&output.stdout));
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    for line in stdout.lines().chain(stderr.lines()) {
-        push_log(logs, line);
-    }
-    if output.status.success() {
-        return SpawnOutcome::Quit;
-    }
-    if output.status.code() == Some(EXIT_OPEN_SETTINGS) {
-        push_log(logs, "[session] Returned to settings.");
-        return SpawnOutcome::Settings("Session finished.".to_string());
-    }
-    // tracing writes to stdout (`ERROR ...: session failed e=...`); the anyhow error that
-    // `main` returns lands on stderr (`Error: ...`). Search both for the real reason.
-    let reason = stdout
-        .lines()
-        .rev()
-        .find_map(|line| {
-            let marker = "session failed e=";
-            line.rsplit_once(marker)
-                .map(|(_, msg)| msg.trim().to_string())
-        })
-        .or_else(|| {
-            stderr
-                .lines()
-                .rev()
-                .find_map(|line| line.strip_prefix("Error: ").map(|s| s.trim().to_string()))
-        })
-        .or_else(|| {
-            stdout
-                .lines()
-                .chain(stderr.lines())
-                .rev()
-                .find(|l| l.contains("ERROR") || l.contains("error"))
-                .map(|l| l.trim().to_string())
-        })
-        .unwrap_or_else(|| format!("exit status {}", output.status));
-    let msg = format!("Connection failed: {reason}");
-    push_log(logs, format!("[error] {msg}"));
-    SpawnOutcome::Settings(msg)
 }
 
 fn config_from_args(args: &Args) -> Config {
@@ -951,28 +941,120 @@ fn config_from_args(args: &Args) -> Config {
     c
 }
 
-fn run_settings_loop(mut config: Config, mut status: String, mut logs: Vec<String>) -> Result<()> {
-    if logs.is_empty() {
+fn sync_file_share_server(
+    enabled: bool,
+    slot: &Arc<std::sync::Mutex<Option<fileshare::FileShareServer>>>,
+    logs: &mut Vec<String>,
+) {
+    let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+    if enabled && guard.is_none() {
+        let dir = fileshare::default_share_dir();
+        let bind = format!("0.0.0.0:{}", fileshare::SHARE_PORT);
+        match fileshare::FileShareServer::start(&bind, dir) {
+            Ok(srv) => {
+                push_log(
+                    logs,
+                    format!(
+                        "[fileshare] LAN File Share listening on port {} (folder: {})",
+                        srv.port(),
+                        srv.share_dir().display()
+                    ),
+                );
+                *guard = Some(srv);
+            }
+            Err(e) => {
+                push_log(logs, format!("[error] File share failed: {e}"));
+            }
+        }
+    } else if !enabled && guard.take().is_some() {
+        push_log(logs, "[fileshare] LAN File Share stopped.");
+    }
+}
+
+fn run_settings_loop(
+    mut config: Config,
+    mut status: String,
+    mut initial_logs: Vec<String>,
+    mut auto_connect_now: bool,
+    start_host_now: bool,
+) -> Result<()> {
+    if initial_logs.is_empty() {
         push_log(
-            &mut logs,
-            "[client] Ready — configure host and press Connect.",
+            &mut initial_logs,
+            "[client] Ready — choose Client to view another PC or Host to share this PC.",
         );
     }
-    if !status.is_empty() && logs.last().is_none_or(|l| !l.contains(&status)) {
-        push_log(&mut logs, format!("[client] {status}"));
+    if !status.is_empty() && initial_logs.last().is_none_or(|l| !l.contains(&status)) {
+        push_log(&mut initial_logs, format!("[client] {status}"));
     }
+    let share_server = Arc::new(std::sync::Mutex::new(None));
+    sync_file_share_server(config.file_share, &share_server, &mut initial_logs);
+
+    let logs = Arc::new(std::sync::Mutex::new(initial_logs));
+    let host_ctrl = host::HostController::new(logs.clone());
+    if start_host_now || config.host_cfg.auto_start {
+        if start_host_now {
+            config.active_tab = config::AppTab::Host;
+        }
+        host_ctrl.start(&config.host_cfg, None);
+    }
+
+    let (wake_tx, wake_rx) = std::sync::mpsc::channel();
+    let session_state = Arc::new(std::sync::Mutex::new(ui::SessionUiState {
+        wake_tx: Some(wake_tx),
+        ..Default::default()
+    }));
+
     loop {
-        let action = ui::run_settings(&mut config, &status, &mut logs);
+        let outcome = ui::run_settings(
+            &mut config,
+            &mut status,
+            logs.clone(),
+            share_server.clone(),
+            session_state.clone(),
+            host_ctrl.clone(),
+            auto_connect_now,
+        );
+        auto_connect_now = false;
         if let Err(e) = config.save() {
             tracing::warn!(%e, "could not save settings");
-            push_log(&mut logs, format!("[warn] Could not save settings: {e}"));
         }
-        match action {
-            SettingsAction::Connect => match spawn_display(&config, &mut logs) {
-                SpawnOutcome::Settings(msg) => status = msg,
-                SpawnOutcome::Quit => return Ok(()),
-            },
-            SettingsAction::Quit => return Ok(()),
+        match outcome {
+            ui::SettingsExit::QuitApp => {
+                session_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .send_cmd(CMD_QUIT_SESSION);
+                host_ctrl.shutdown();
+                return Ok(());
+            }
+            ui::SettingsExit::WaitForDisplay => {
+                // Drain any stale wakeups before waiting, unless the display already stopped.
+                let still_running = session_state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .running;
+                if !still_running {
+                    let close = session_state
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .close_app;
+                    if close {
+                        host_ctrl.shutdown();
+                        return Ok(());
+                    }
+                    continue;
+                }
+                match wake_rx.recv() {
+                    Ok(ui::ParentWake::OpenSettings | ui::ParentWake::ChildStopped) => {
+                        // Open a fresh Settings window (guaranteed to appear on top on Wayland).
+                    }
+                    Ok(ui::ParentWake::ChildQuit) | Err(_) => {
+                        host_ctrl.shutdown();
+                        return Ok(());
+                    }
+                }
+            }
         }
     }
 }
@@ -983,13 +1065,14 @@ fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
+    icon::ensure_linux_desktop_entry();
 
     // With arguments, behave like the plain CLI (also used by the settings window's child).
-    // `--settings` is the exception: it opens the GUI even when other options were supplied.
+    // `--settings` and `--host` open the unified GUI.
     if std::env::args_os().len() > 1 {
         let args = Args::parse();
-        if args.settings {
-            return run_settings_loop(Config::load(), String::new(), Vec::new());
+        if args.settings || args.host {
+            return run_settings_loop(Config::load(), String::new(), Vec::new(), false, args.host);
         }
         let from_settings = std::env::var_os(ENV_FROM_SETTINGS).is_some();
         match run_display(args.clone(), from_settings) {
@@ -998,23 +1081,22 @@ fn main() -> Result<()> {
                 if from_settings {
                     std::process::exit(EXIT_OPEN_SETTINGS);
                 }
-                return run_settings_loop(config_from_args(&args), String::new(), Vec::new());
+                return run_settings_loop(
+                    config_from_args(&args),
+                    String::new(),
+                    Vec::new(),
+                    false,
+                    false,
+                );
             }
             Err(e) => return Err(anyhow::anyhow!(e)),
         }
     }
 
     let config = Config::load();
-    let mut status = String::new();
-    let mut logs = Vec::new();
-    if config.auto_connect && config.ready() {
-        match spawn_display(&config, &mut logs) {
-            SpawnOutcome::Settings(msg) => status = msg,
-            SpawnOutcome::Quit => return Ok(()),
-        }
-    }
-
-    run_settings_loop(config, status, logs)
+    let auto_connect_now =
+        config.active_tab == config::AppTab::Client && config.auto_connect && config.ready();
+    run_settings_loop(config, String::new(), Vec::new(), auto_connect_now, false)
 }
 
 #[cfg(test)]

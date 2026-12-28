@@ -60,6 +60,74 @@ impl CodecChoice {
     }
 }
 
+/// Active mode tab in the unified settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppTab {
+    /// Connect to another machine's virtual display.
+    #[default]
+    Client,
+    /// Expose this machine's virtual display to another PC or tablet.
+    Host,
+}
+
+/// PC audio policy when hosting a virtual display.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HostAudioChoice {
+    #[default]
+    Auto,
+    Pcm,
+    Opus,
+    Off,
+}
+
+/// Settings for the built-in Host tab (`ezd-host-service`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostConfig {
+    /// TCP bind address (`0.0.0.0:27183` allows direct Ethernet and LAN TCP clients).
+    pub listen: String,
+    /// Also run the encrypted Wi-Fi (QUIC) listener with PIN/QR pairing.
+    pub wifi_enabled: bool,
+    /// Also watch for Android tablets over USB/ADB.
+    pub usb_adb: bool,
+    /// Maximum refresh rate offered to clients (Hz).
+    pub max_refresh_hz: u32,
+    /// Number of video frames allowed in flight (2 improves throughput on low-latency links).
+    pub video_window: u32,
+    /// Forward client mouse/keyboard input into this machine.
+    pub input: bool,
+    /// PC audio streaming mode.
+    pub audio: HostAudioChoice,
+    /// Preferred codec override (`Auto` follows the client's choice).
+    pub codec: CodecChoice,
+    /// Quality override (`Normal` follows the client's choice).
+    pub quality: Quality,
+    /// Stream a synthetic test pattern instead of a real virtual display (for testing).
+    pub synthetic: bool,
+    /// Start hosting automatically as soon as the app launches.
+    pub auto_start: bool,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            listen: "0.0.0.0:27183".into(),
+            wifi_enabled: true,
+            usb_adb: false,
+            max_refresh_hz: 144,
+            video_window: 2,
+            input: true,
+            audio: HostAudioChoice::Auto,
+            codec: CodecChoice::Auto,
+            quality: Quality::Normal,
+            synthetic: false,
+            auto_start: false,
+        }
+    }
+}
+
 /// Everything the settings window exposes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -93,6 +161,16 @@ pub struct Config {
     pub auto_connect: bool,
     /// Automatically reconnect when the host disconnects (e.g. login screen to desktop handoff).
     pub reconnect: bool,
+    /// Saved host Ethernet MAC address for Wake-on-LAN over the direct LAN cable.
+    pub wol_mac: String,
+    /// SSH username on the host PC for SFTP browsing and drag-and-drop file push.
+    pub ssh_user: String,
+    /// Keep the built-in LAN HTTP file share server (`:27184`) running while the app is open.
+    pub file_share: bool,
+    /// Which tab (`client` or `host`) was last selected in the unified UI.
+    pub active_tab: AppTab,
+    /// Settings for the embedded host service (`Host` tab).
+    pub host_cfg: HostConfig,
 }
 
 impl Default for Config {
@@ -118,6 +196,11 @@ impl Default for Config {
             connect_timeout: 10,
             auto_connect: false,
             reconnect: true,
+            wol_mac: String::new(),
+            ssh_user: std::env::var("USER").unwrap_or_default(),
+            file_share: false,
+            active_tab: AppTab::Client,
+            host_cfg: HostConfig::default(),
         }
     }
 }
