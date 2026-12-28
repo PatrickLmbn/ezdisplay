@@ -120,14 +120,36 @@ build_app() {
     log "Building unified ezdisplay Client + Host app (release)..."
     cd "$SCRIPT_DIR"
 
-    # On some distros (e.g. Fedora/Arch with newer clang), libclang bindgen needs clang's
-    # builtin header dir explicitly in BINDGEN_EXTRA_CLANG_ARGS so stdbool.h is found.
-    if [[ -z "${BINDGEN_EXTRA_CLANG_ARGS:-}" ]] && command -v clang >/dev/null 2>&1; then
+    # Provide a tiny compat shim for newer FFmpeg hwcontext_cuda.h headers (which may reference
+    # CUarray/CUmipmappedArray/CUdeviceptr beyond the CUcontext/CUstream shims in ffmpeg-sys-next),
+    # and include clang's builtin resource dir so libclang bindgen finds stdbool.h on all distros.
+    local shim_file="/tmp/ezd-bindgen-compat.h"
+    cat > "$shim_file" <<'EOF'
+#ifndef EZD_BINDGEN_COMPAT_H
+#define EZD_BINDGEN_COMPAT_H
+#ifndef __cuda_cuda_h__
+typedef struct CUarray_st *CUarray;
+typedef struct CUmipmappedArray_st *CUmipmappedArray;
+typedef unsigned long long CUdeviceptr;
+#endif
+#ifndef __CUDA_RUNTIME_API_H__
+typedef struct cudaArray *cudaArray_t;
+#endif
+#endif
+EOF
+
+    local extra_args="-include ${shim_file}"
+    if command -v clang >/dev/null 2>&1; then
         local clang_inc
         clang_inc="$(clang -print-resource-dir 2>/dev/null || true)/include"
         if [[ -d "$clang_inc" ]]; then
-            export BINDGEN_EXTRA_CLANG_ARGS="-isystem ${clang_inc}"
+            extra_args="-isystem ${clang_inc} ${extra_args}"
         fi
+    fi
+    if [[ -n "${BINDGEN_EXTRA_CLANG_ARGS:-}" ]]; then
+        export BINDGEN_EXTRA_CLANG_ARGS="${BINDGEN_EXTRA_CLANG_ARGS} ${extra_args}"
+    else
+        export BINDGEN_EXTRA_CLANG_ARGS="${extra_args}"
     fi
 
     cargo build --release -p ezd-desktop-client
