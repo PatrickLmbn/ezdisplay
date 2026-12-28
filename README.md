@@ -266,10 +266,22 @@ cargo check --target aarch64-linux-android -p ezd-proto -p ezd-link
 
 ## Using another PC as the display (Windows ↔ Linux)
 
-`ezd-desktop-client` uses a Windows or Linux computer instead of a tablet as the display. The host
-still creates a real virtual monitor; the second PC shows the stream in a window, renders video on
-the GPU, plays back the host's audio, and forwards mouse and keyboard input seamlessly. Both
-directions work because the client is cross-platform and the host runs on both operating systems:
+`ezd-desktop-client` is a unified **Client + Host** desktop app for Linux and Windows: switch
+between **Client (View Remote PC)** and **Host (Share This PC)** tabs in one window.
+
+### One-command Linux install / uninstall
+
+```sh
+git clone https://github.com/PatrickLmbn/ezdisplay.git
+cd ezdisplay
+./install.sh                   # Installs all OS deps, Rust (if needed), builds & installs app + icon
+./install.sh --host-autostart  # Same, plus auto-starts Host mode on login (ideal for headless mini PCs)
+./uninstall.sh                 # Cleanly removes binary, launcher & icon (use --purge to wipe settings)
+```
+
+The host still creates a real virtual monitor; the second PC shows the stream in a window, renders
+video on the GPU, plays back the host's audio, and forwards mouse and keyboard input seamlessly.
+Both directions work because the app is cross-platform:
 
 | Host (virtual monitor) | Display (desktop client) |
 | --- | --- |
