@@ -127,10 +127,29 @@ build_app() {
     cat > "$shim_file" <<'EOF'
 #ifndef EZD_BINDGEN_COMPAT_H
 #define EZD_BINDGEN_COMPAT_H
+#include <stddef.h>
 #ifndef __cuda_cuda_h__
 typedef struct CUarray_st *CUarray;
 typedef struct CUmipmappedArray_st *CUmipmappedArray;
 typedef unsigned long long CUdeviceptr;
+typedef unsigned long long CUtexObject;
+typedef unsigned long long CUsurfObject;
+typedef int CUarray_format;
+typedef int CUmemorytype;
+typedef struct CUDA_ARRAY_DESCRIPTOR_st {
+    size_t Width;
+    size_t Height;
+    CUarray_format Format;
+    unsigned int NumChannels;
+} CUDA_ARRAY_DESCRIPTOR;
+typedef struct CUDA_ARRAY3D_DESCRIPTOR_st {
+    size_t Width;
+    size_t Height;
+    size_t Depth;
+    CUarray_format Format;
+    unsigned int NumChannels;
+    unsigned int Flags;
+} CUDA_ARRAY3D_DESCRIPTOR;
 #endif
 #ifndef __CUDA_RUNTIME_API_H__
 typedef struct cudaArray *cudaArray_t;
