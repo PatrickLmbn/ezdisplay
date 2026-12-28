@@ -276,6 +276,7 @@ git clone https://github.com/PatrickLmbn/ezdisplay.git
 cd ezdisplay
 ./install.sh                   # Installs all OS deps, Rust (if needed), builds & installs app + icon
 ./install.sh --host-autostart  # Same, plus auto-starts Host mode on login (ideal for headless mini PCs)
+ezdisplay-cli                  # Zero-flag interactive terminal wizard (Ethernet, Wi-Fi PIN, or USB)
 ./uninstall.sh                 # Cleanly removes binary, launcher & icon (use --purge to wipe settings)
 ```
 

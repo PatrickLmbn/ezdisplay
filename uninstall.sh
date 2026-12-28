@@ -9,6 +9,7 @@ set -euo pipefail
 
 APP_ID="com.librestatic.ezdisplay.client"
 BIN_PATH="${HOME}/.local/bin/ezdisplay-client"
+CLI_PATH="${HOME}/.local/bin/ezdisplay-cli"
 DESKTOP_PATH="${HOME}/.local/share/applications/${APP_ID}.desktop"
 ICON_PATH="${HOME}/.local/share/icons/hicolor/scalable/apps/${APP_ID}.svg"
 AUTOSTART_PATH="${HOME}/.config/autostart/ezdisplay-host.desktop"
@@ -43,8 +44,8 @@ if pgrep -x "ezdisplay-client" >/dev/null 2>&1 || pgrep -x "ezd-desktop-client" 
     sleep 0.5
 fi
 
-log "Removing installed binary, icon, launcher, and autostart entries..."
-rm -f "$BIN_PATH" "$DESKTOP_PATH" "$ICON_PATH" "$AUTOSTART_PATH"
+log "Removing installed binary, CLI symlink, icon, launcher, and autostart entries..."
+rm -f "$BIN_PATH" "$CLI_PATH" "$DESKTOP_PATH" "$ICON_PATH" "$AUTOSTART_PATH"
 
 if [[ "$PURGE" -eq 1 ]]; then
     log "Purging saved configuration and state..."

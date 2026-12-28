@@ -13,6 +13,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 APP_ID="com.librestatic.ezdisplay.client"
 BIN_DIR="${HOME}/.local/bin"
 BIN_PATH="${BIN_DIR}/ezdisplay-client"
+CLI_PATH="${BIN_DIR}/ezdisplay-cli"
 APPS_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/scalable/apps"
 AUTOSTART_DIR="${HOME}/.config/autostart"
@@ -125,8 +126,9 @@ build_app() {
 }
 
 install_files() {
-    log "Installing binary to ${BIN_PATH}..."
+    log "Installing binary to ${BIN_PATH} and interactive CLI symlink ${CLI_PATH}..."
     install -Dm755 "${SCRIPT_DIR}/target/release/ezd-desktop-client" "$BIN_PATH"
+    ln -sf "$BIN_PATH" "$CLI_PATH"
 
     log "Installing desktop icon and launcher entry..."
     install -Dm644 "${SCRIPT_DIR}/packaging/linux/com.librestatic.ezdisplay.svg" \
@@ -186,6 +188,7 @@ install_files
 echo ""
 log "ezdisplay installed successfully!"
 echo "  Run Client/Host UI:  ${BIN_PATH}"
+echo "  Interactive CLI:     ${CLI_PATH}  (zero-flag setup & pairing wizard)"
 echo "  Start Host directly: ${BIN_PATH} --host"
 if [[ ":${PATH}:" != *":${BIN_DIR}:"* ]]; then
     echo "  Note: add ${BIN_DIR} to your PATH to run 'ezdisplay-client' from anywhere."

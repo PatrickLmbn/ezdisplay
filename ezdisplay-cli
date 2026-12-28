@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /home/peanut/Desktop/opencode/ezdisplay/target/release/ezd-desktop-client --cli "$@"

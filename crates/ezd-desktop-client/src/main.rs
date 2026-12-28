@@ -16,6 +16,7 @@ mod island;
 mod render;
 mod shortcut_grab;
 mod ui;
+mod wizard;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
@@ -150,6 +151,9 @@ struct Args {
     /// Open directly on the Host tab and start exposing this PC's virtual display.
     #[arg(long)]
     host: bool,
+    /// Run the interactive terminal setup & pairing wizard (also default when invoked as `ezdisplay-cli`).
+    #[arg(long)]
+    cli: bool,
 }
 
 impl Args {
@@ -1060,6 +1064,20 @@ fn run_settings_loop(
 }
 
 fn main() -> Result<()> {
+    // When invoked via the `ezdisplay-cli` symlink with no arguments, launch the zero-flag
+    // interactive terminal setup & pairing wizard directly (without noisy INFO logs).
+    let invoked_as_cli = std::env::args_os()
+        .next()
+        .and_then(|p| {
+            std::path::Path::new(&p)
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .is_some_and(|name| name == "ezdisplay-cli" || name == "ezdisplay-cli.exe");
+    if invoked_as_cli && std::env::args_os().len() == 1 {
+        return wizard::run();
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -1068,9 +1086,12 @@ fn main() -> Result<()> {
     icon::ensure_linux_desktop_entry();
 
     // With arguments, behave like the plain CLI (also used by the settings window's child).
-    // `--settings` and `--host` open the unified GUI.
+    // `--settings`, `--host`, and `--cli` launch interactive modes.
     if std::env::args_os().len() > 1 {
         let args = Args::parse();
+        if args.cli {
+            return wizard::run();
+        }
         if args.settings || args.host {
             return run_settings_loop(Config::load(), String::new(), Vec::new(), false, args.host);
         }
